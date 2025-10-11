@@ -99,6 +99,22 @@ Returns annotated image with bounding boxes drawn.
 - EasyOCR for text extraction
 - BLIP for icon description
 
+## Testing
+
+Unit tests (fast; heavy deps mocked):
+
+```bash
+pip install pytest
+pytest -q -m "not integration"
+```
+
+Integration tests (use real model; requires `model.pth` and opt-in):
+
+```bash
+export RUN_CU1_INTEGRATION=1
+pytest -q -m integration
+```
+
 ## License
 
 MIT
