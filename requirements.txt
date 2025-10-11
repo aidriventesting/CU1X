@@ -7,3 +7,4 @@ supervision>=0.22.0
 rfdetr
 easyocr
 transformers
+pytest
