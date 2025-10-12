@@ -124,7 +124,7 @@ class CU1Detector:
             cropped_img: Cropped numpy array of the UI element
             
         Returns:
-            Predicted class_id (0-7)
+            Predicted class_id (0-5)
         """
         if cropped_img.size == 0:
             return 0  # Default to first class
@@ -200,7 +200,7 @@ class CU1Detector:
                 content = ""
         
         # If no text found and it's an image or button (might be icon), use BLIP
-        if not content and self.enable_blip and class_name in ['image', 'button', 'link']:
+        if not content and self.enable_blip and class_name in ['image', 'button']:
             self._load_blip()
             try:
                 # Convert numpy array to PIL Image for BLIP
@@ -220,6 +220,174 @@ class CU1Detector:
                 content = ""
         
         return content
+
+    def _extract_text(self, cropped_img: np.ndarray) -> str:
+        """Extract plain text from a cropped region using OCR (no BLIP)."""
+        if not self.enable_ocr or cropped_img.size == 0:
+            return ""
+        self._load_ocr()
+        try:
+            ocr_results = self.ocr_reader.readtext(cropped_img, detail=0)
+            return " ".join(ocr_results).strip()
+        except Exception as ocr_error:
+            print(f"OCR error: {ocr_error}")
+            return ""
+
+    def _describe_with_blip(self, cropped_img: np.ndarray) -> str:
+        """Generate a visual description using BLIP for a cropped region."""
+        if not self.enable_blip or cropped_img.size == 0:
+            return ""
+        self._load_blip()
+        try:
+            pil_img = Image.fromarray(cropped_img)
+            inputs = self.blip_processor(pil_img, return_tensors="pt")
+            if torch.cuda.is_available():
+                inputs = {k: v.to("cuda") for k, v in inputs.items()}
+            out = self.blip_model.generate(**inputs, max_length=50)
+            return self.blip_processor.decode(out[0], skip_special_tokens=True)
+        except Exception as blip_error:
+            print(f"BLIP error: {blip_error}")
+            return ""
+
+    @staticmethod
+    def _iou(box_a: Tuple[int, int, int, int], box_b: Tuple[int, int, int, int]) -> float:
+        xA = max(box_a[0], box_b[0])
+        yA = max(box_a[1], box_b[1])
+        xB = min(box_a[2], box_b[2])
+        yB = min(box_a[3], box_b[3])
+        inter_w = max(0, xB - xA)
+        inter_h = max(0, yB - yA)
+        inter_area = inter_w * inter_h
+        if inter_area == 0:
+            return 0.0
+        box_a_area = max(0, (box_a[2] - box_a[0])) * max(0, (box_a[3] - box_a[1]))
+        box_b_area = max(0, (box_b[2] - box_b[0])) * max(0, (box_b[3] - box_b[1]))
+        union = box_a_area + box_b_area - inter_area
+        if union <= 0:
+            return 0.0
+        return inter_area / union
+
+    @staticmethod
+    def _box_center(box: Tuple[int, int, int, int]) -> Tuple[float, float]:
+        x1, y1, x2, y2 = box
+        return (x1 + x2) / 2.0, (y1 + y2) / 2.0
+
+    @torch.inference_mode()
+    def analyze(
+        self,
+        image: Union[str, Path, np.ndarray, Image.Image],
+        confidence_threshold: float = 0.35,
+        extract_text: bool = True,
+        use_clip: bool = True,
+        use_blip: bool = False,
+        merge_global_ocr: bool = True
+    ) -> Dict:
+        """
+        Run a single-pass analysis: detection, optional CLIP classification, OCR, optional BLIP,
+        and optional global OCR merge into nearest detection.
+
+        Returns a dict with keys:
+          - detections: list of { box, confidence, class_id, class_name, text, description }
+          - image_size: { width, height }
+        """
+        # Load image
+        img_array = self._load_image(image)
+        height, width = img_array.shape[:2]
+
+        # Detect regions
+        det = self.model.predict(img_array, threshold=confidence_threshold)
+        boxes = det.xyxy.tolist()
+        scores = det.confidence.tolist()
+        base_class_ids = det.class_id.tolist()
+
+        detections: List[Dict] = []
+        for box, score, base_cls in zip(boxes, scores, base_class_ids):
+            x1, y1, x2, y2 = map(int, box)
+            cropped = img_array[y1:y2, x1:x2]
+
+            # Classification with CLIP if enabled
+            if use_clip and self.enable_clip:
+                predicted_class_id = self._classify_with_clip(cropped)
+                class_name = self.CLASSES[predicted_class_id] if 0 <= predicted_class_id < len(self.CLASSES) else "unknown"
+            else:
+                predicted_class_id = None
+                class_name = ""
+
+            # OCR text per detection
+            text = self._extract_text(cropped) if extract_text and self.enable_ocr else ""
+
+            # BLIP description per detection (keep separate from text)
+            description = ""
+            if use_blip and self.enable_blip and class_name in {"image", "button"}:
+                description = self._describe_with_blip(cropped)
+
+            detections.append({
+                "box": {"x1": float(x1), "y1": float(y1), "x2": float(x2), "y2": float(y2)},
+                "confidence": float(score),
+                "class_id": predicted_class_id,
+                "class_name": class_name,
+                "text": text,
+                "description": description,
+            })
+
+        # Optional global OCR merge: attach stray OCR to nearest detection
+        if merge_global_ocr and extract_text and self.enable_ocr:
+            try:
+                self._load_ocr()
+                # detail=1 returns [ [ (x,y)...4 points ], text, conf ]
+                global_ocr = self.ocr_reader.readtext(img_array, detail=1)
+                # Precompute detection boxes as tuples
+                det_boxes: List[Tuple[int, int, int, int]] = []
+                for d in detections:
+                    b = d["box"]
+                    det_boxes.append((int(b["x1"]), int(b["y1"]), int(b["x2"]), int(b["y2"])) )
+
+                for entry in global_ocr:
+                    if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                        continue
+                    quad = entry[0]
+                    text = entry[1] if isinstance(entry[1], str) else ""
+                    if not text:
+                        continue
+                    # Convert quadrilateral to bounding box
+                    xs = [p[0] for p in quad]
+                    ys = [p[1] for p in quad]
+                    obox = (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))
+
+                    # Skip if already overlapping with a detection (IoU >= 0.1)
+                    overlaps = [self._iou(obox, db) for db in det_boxes]
+                    if overlaps and max(overlaps) >= 0.1:
+                        continue
+
+                    # Find nearest detection by center distance
+                    ox, oy = self._box_center(obox)
+                    best_idx = -1
+                    best_dist = float("inf")
+                    for idx, dbox in enumerate(det_boxes):
+                        cx, cy = self._box_center(dbox)
+                        dx = cx - ox
+                        dy = cy - oy
+                        dist2 = dx * dx + dy * dy
+                        if dist2 < best_dist:
+                            best_dist = dist2
+                            best_idx = idx
+                    if best_idx >= 0:
+                        # Conservative distance threshold: within 0.3 of detection diagonal
+                        bx1, by1, bx2, by2 = det_boxes[best_idx]
+                        bw = max(1, bx2 - bx1)
+                        bh = max(1, by2 - by1)
+                        diag2 = bw * bw + bh * bh
+                        if best_dist <= 0.09 * diag2:  # (0.3 * diag)^2
+                            existing = detections[best_idx]["text"].strip()
+                            if text not in existing:
+                                detections[best_idx]["text"] = (existing + (" " if existing else "") + text).strip()
+            except Exception as e:
+                print(f"Global OCR merge error: {e}")
+
+        return {
+            "detections": detections,
+            "image_size": {"width": int(width), "height": int(height)}
+        }
     
     def _load_image(self, image: Union[str, Path, np.ndarray, Image.Image]) -> np.ndarray:
         """
@@ -276,55 +444,31 @@ class CU1Detector:
                 - class_name: Class name (str)
                 - content: Extracted text or icon description (str, if extract_content=True)
         """
-        # Load image
-        img_array = self._load_image(image)
-        
-        # Run detection
-        detections = self.model.predict(img_array, threshold=confidence_threshold)
-        
-        # Extract detection data
-        boxes = detections.xyxy
-        scores = detections.confidence
-        class_ids = detections.class_id
-        
-        # Format results
-        results = []
-        for box, score, cls_id in zip(boxes.tolist(), scores.tolist(), class_ids.tolist()):
-            x1, y1, x2, y2 = box
-            x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
-            
-            # Crop the box region for classification
-            cropped_box = img_array[y1:y2, x1:x2]
-            
-            # Use CLIP to classify the UI element (if enabled)
-            if self.enable_clip:
-                predicted_class_id = self._classify_with_clip(cropped_box)
-            else:
-                # Fallback to RF-DETR's class_id (which is always 0 for CU-1)
-                predicted_class_id = int(cls_id)
-            
-            # Get class name from predicted class_id
-            class_name = self.CLASSES[predicted_class_id] if predicted_class_id < len(self.CLASSES) else "unknown"
-            
-            detection_dict = {
-                "box": {
-                    "x1": float(x1),
-                    "y1": float(y1),
-                    "x2": float(x2),
-                    "y2": float(y2)
-                },
-                "confidence": float(score),
-                "class_id": predicted_class_id,  # Use CLIP's classification
-                "class_name": class_name
+        analysis = self.analyze(
+            image,
+            confidence_threshold=confidence_threshold,
+            extract_text=extract_content,
+            use_clip=self.enable_clip,
+            use_blip=self.enable_blip,
+            merge_global_ocr=True
+        )
+        results: List[Dict] = []
+        for det in analysis["detections"]:
+            out = {
+                "box": det["box"],
+                "confidence": det["confidence"],
+                "class_id": det["class_id"],
+                "class_name": det["class_name"],
             }
-            
-            # Extract content if requested
             if extract_content:
-                content = self._extract_content(cropped_box, class_name)
-                detection_dict["content"] = content
-            
-            results.append(detection_dict)
-        
+                # Back-compat: expose combined content
+                content = det.get("text") or (f"[Icon: {det['description']}]" if det.get("description") else "")
+                if content:
+                    out["content"] = content
+                # Also expose structured fields
+                out["text"] = det.get("text", "")
+                out["description"] = det.get("description", "")
+            results.append(out)
         return results
     
     @torch.inference_mode()
@@ -348,20 +492,31 @@ class CU1Detector:
                 - total_detections: Total number of detections
                 - image_size: Dict with width and height
         """
-        # Load image to get dimensions
-        img_array = self._load_image(image)
-        height, width = img_array.shape[:2]
-        
-        # Get predictions
-        detections = self.predict(image, confidence_threshold, extract_content)
-        
+        analysis = self.analyze(
+            image,
+            confidence_threshold=confidence_threshold,
+            extract_text=extract_content,
+            use_clip=self.enable_clip,
+            use_blip=self.enable_blip,
+            merge_global_ocr=True
+        )
+        detections = []
+        for det in analysis["detections"]:
+            out = {
+                "box": det["box"],
+                "confidence": det["confidence"],
+                "class_id": det["class_id"],
+                "class_name": det["class_name"],
+            }
+            if extract_content:
+                out["text"] = det.get("text", "")
+                out["description"] = det.get("description", "")
+            detections.append(out)
+        size = analysis["image_size"]
         return {
             "detections": detections,
             "total_detections": len(detections),
-            "image_size": {
-                "width": int(width),
-                "height": int(height)
-            }
+            "image_size": {"width": int(size["width"]), "height": int(size["height"])},
         }
     
     @torch.inference_mode()
@@ -372,7 +527,8 @@ class CU1Detector:
         extract_content: bool = True,
         thickness: int = 3,
         font_scale: float = 0.5,
-        return_format: str = "pil"
+        return_format: str = "pil",
+        analysis: Optional[Dict] = None
     ) -> Union[Image.Image, np.ndarray]:
         """
         Get annotated image with detection boxes drawn
@@ -390,38 +546,29 @@ class CU1Detector:
         """
         # Load image
         img_array = self._load_image(image)
-        
-        # Run detection
-        detections = self.model.predict(img_array, threshold=confidence_threshold)
-        
-        # Extract detection data
-        boxes = detections.xyxy.tolist()
-        scores = detections.confidence.tolist()
-        class_ids = detections.class_id.tolist()
-        
-        # Classify and extract content if requested
+
+        if analysis is None:
+            analysis = self.analyze(
+                image,
+                confidence_threshold=confidence_threshold,
+                extract_text=extract_content,
+                use_clip=self.enable_clip,
+                use_blip=self.enable_blip,
+                merge_global_ocr=True
+            )
+        boxes = []
+        scores = []
+        class_ids = []
         contents = []
-        classified_class_ids = []
-        
-        for box, cls_id in zip(boxes, class_ids):
-            x1, y1, x2, y2 = map(int, box)
-            cropped_box = img_array[y1:y2, x1:x2]
-            
-            # Use CLIP to classify
-            if self.enable_clip:
-                predicted_class_id = self._classify_with_clip(cropped_box)
-            else:
-                predicted_class_id = int(cls_id)
-            
-            classified_class_ids.append(predicted_class_id)
-            
+        for det in analysis["detections"]:
+            b = det["box"]
+            boxes.append([b["x1"], b["y1"], b["x2"], b["y2"]])
+            scores.append(det["confidence"])
+            class_ids.append(det["class_id"] if det.get("class_id") is not None else 0)
             if extract_content:
-                class_name = self.CLASSES[predicted_class_id] if predicted_class_id < len(self.CLASSES) else "unknown"
-                content = self._extract_content(cropped_box, class_name)
-                contents.append(content)
-        
-        # Use classified class_ids for drawing
-        class_ids = classified_class_ids
+                text = det.get("text") or ""
+                desc = det.get("description") or ""
+                contents.append(text if text else (f"[Icon: {desc}]" if desc else ""))
         
         # Convert to BGR for OpenCV
         img_bgr = cv2.cvtColor(img_array, cv2.COLOR_RGB2BGR)
