@@ -75,6 +75,7 @@ async def detect_ui_elements(
     enable_clip: bool = Form(False, description="Enable CLIP classification"),
     enable_ocr: bool = Form(True, description="Enable OCR text extraction"),
     enable_blip: bool = Form(False, description="Enable BLIP visual description for icons"),
+    blip_scope: str = Form("icons", description="BLIP scope: icons | all"),
     ocr_only: bool = Form(False, description="Run OCR across the full image and return OCR results only")
 ):
     """
@@ -186,6 +187,7 @@ async def detect_ui_elements(
                     "enable_clip": False,
                     "enable_ocr": False,
                     "enable_blip": False,
+                    "blip_scope": None,
                     "ocr_only": True
                 },
                 "type_distribution": None
@@ -205,7 +207,8 @@ async def detect_ui_elements(
             extract_text=enable_ocr,
             use_clip=enable_clip,
             use_blip=enable_blip,
-            merge_global_ocr=True
+            merge_global_ocr=True,
+            blip_scope=(blip_scope if blip_scope in {"icons", "all"} else "icons")
         )
 
         # Prepare detections JSON (with class empty if CLIP disabled)
@@ -256,6 +259,7 @@ async def detect_ui_elements(
                 "enable_clip": enable_clip,
                 "enable_ocr": enable_ocr,
                 "enable_blip": enable_blip,
+                "blip_scope": (blip_scope if enable_blip else None),
                 "ocr_only": False,
             },
             "type_distribution": (type_counts if enable_clip else None)

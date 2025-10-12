@@ -280,7 +280,8 @@ class CU1Detector:
         extract_text: bool = True,
         use_clip: bool = True,
         use_blip: bool = False,
-        merge_global_ocr: bool = True
+        merge_global_ocr: bool = True,
+        blip_scope: str = "icons"
     ) -> Dict:
         """
         Run a single-pass analysis: detection, optional CLIP classification, OCR, optional BLIP,
@@ -318,7 +319,9 @@ class CU1Detector:
 
             # BLIP description per detection (keep separate from text)
             description = ""
-            if use_blip and self.enable_blip and class_name in {"image", "button"}:
+            if use_blip and self.enable_blip and (
+                blip_scope == "all" or class_name in {"image", "button"}
+            ):
                 description = self._describe_with_blip(cropped)
 
             detections.append({
