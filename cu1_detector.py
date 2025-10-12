@@ -357,12 +357,21 @@ class CU1Detector:
                     ys = [p[1] for p in quad]
                     obox = (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))
 
-                    # Skip if already overlapping with a detection (IoU >= 0.1)
+                    # Overlap with existing detections (IoU >= 0.1) → attach to best-overlap detection
                     overlaps = [self._iou(obox, db) for db in det_boxes]
-                    if overlaps and max(overlaps) >= 0.1:
-                        continue
+                    if overlaps:
+                        max_iou = max(overlaps)
+                        if max_iou >= 0.1:
+                            best_overlap_idx = int(np.argmax(np.array(overlaps)))
+                            existing = detections[best_overlap_idx]["text"].strip()
+                            if text not in existing:
+                                detections[best_overlap_idx]["text"] = (
+                                    existing + (" " if existing else "") + text
+                                ).strip()
+                            # Attached to overlapping detection; proceed to next OCR entry
+                            continue
 
-                    # Find nearest detection by center distance
+                    # No sufficient overlap → find nearest detection by center distance
                     ox, oy = self._box_center(obox)
                     best_idx = -1
                     best_dist = float("inf")
@@ -383,7 +392,27 @@ class CU1Detector:
                         if best_dist <= 0.09 * diag2:  # (0.3 * diag)^2
                             existing = detections[best_idx]["text"].strip()
                             if text not in existing:
-                                detections[best_idx]["text"] = (existing + (" " if existing else "") + text).strip()
+                                detections[best_idx]["text"] = (
+                                    existing + (" " if existing else "") + text
+                                ).strip()
+                            continue
+
+                    # Not overlapping or near any detection → create a new OCR-only detection
+                    new_det = {
+                        "box": {
+                            "x1": float(obox[0]),
+                            "y1": float(obox[1]),
+                            "x2": float(obox[2]),
+                            "y2": float(obox[3]),
+                        },
+                        "confidence": float(entry[2]) if len(entry) > 2 and entry[2] is not None else 1.0,
+                        "class_id": None,
+                        "class_name": "",
+                        "text": text.strip(),
+                        "description": "",
+                    }
+                    detections.append(new_det)
+                    det_boxes.append(obox)
             except Exception as e:
                 print(f"Global OCR merge error: {e}")
 
