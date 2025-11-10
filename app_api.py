@@ -22,6 +22,10 @@ from api.endpoints import app
 
 def main():
     """Start the API server"""
+    # Get configuration from environment
+    host = os.getenv("UVICORN_HOST", "0.0.0.0")
+    port = int(os.getenv("UVICORN_PORT", "8000"))
+    
     print("=" * 70)
     print("🚀 CU-1 UI Element Detector - API Server")
     print("=" * 70)
@@ -30,19 +34,20 @@ def main():
     print("  CLIP:    Classifies elements into 6 types")
     print("  OCR:     Extracts text content")
     print("  BLIP:    Generates visual descriptions")
-    print("\n📡 API Endpoints:")
-    print("  - Root:   http://localhost:8000")
-    print("  - Detect: http://localhost:8000/detect")
-    print("  - Health: http://localhost:8000/health")
-    print("  - Docs:   http://localhost:8000/docs")
+    print(f"\n📡 API Endpoints:")
+    print(f"  - Root:   http://localhost:{port}")
+    print(f"  - Detect: http://localhost:{port}/detect")
+    print(f"  - Health: http://localhost:{port}/health")
+    print(f"  - Docs:   http://localhost:{port}/docs")
     print("\n💡 Tip: The Gradio UI connects to this API")
     print("  Run 'python app_ui.py' in another terminal")
+    print("  Or run 'python app.py' to start both automatically")
     print("=" * 70 + "\n")
     
     uvicorn.run(
         app,
-        host="0.0.0.0",
-        port=8000,
+        host=host,
+        port=port,
         log_level="info"
     )
 

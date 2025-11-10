@@ -18,11 +18,19 @@ Architecture:
 from detection.service import DetectionService
 from detection.service_factory import get_detection_service, reset_detection_service
 from detection.image_utils import load_image
+from detection.image_preprocessing import preprocess_screenshot, ImagePreprocessor, PRESETS
+from detection.rfdetr_preprocessing import preprocess_for_rfdetr, RFDETRPreprocessor, RFDETR_PRESETS
 
 __all__ = [
     'DetectionService',
     'get_detection_service',
     'reset_detection_service',
-    'load_image'
+    'load_image',
+    'preprocess_screenshot',
+    'ImagePreprocessor',
+    'PRESETS',
+    'preprocess_for_rfdetr',
+    'RFDETRPreprocessor',
+    'RFDETR_PRESETS'
 ]
 

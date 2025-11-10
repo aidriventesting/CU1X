@@ -44,7 +44,7 @@ def process_ocr_only(
     # Initialize OCR reader
     if gpu is None:
         gpu = torch.cuda.is_available()
-    reader = easyocr.Reader(['en'], gpu=gpu)
+    reader = easyocr.Reader(['en', 'fr'], gpu=gpu)
     
     # Run OCR - detail=1 returns [ [ (x,y)...4 points ], text, conf ]
     ocr_results = reader.readtext(img_array, detail=1)

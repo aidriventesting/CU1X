@@ -17,6 +17,7 @@ def build_detection_response(
     image: Image.Image,
     annotated_image: Optional[np.ndarray] = None,
     confidence_threshold: float = 0.35,
+    line_thickness: int = 2,
     enable_clip: bool = False,
     enable_ocr: bool = True,
     enable_blip: bool = False,
@@ -58,6 +59,7 @@ def build_detection_response(
         "image_size": analysis.get("image_size", {"width": image.width, "height": image.height}),
         "parameters": {
             "confidence_threshold": confidence_threshold,
+            "line_thickness": line_thickness,
             "enable_clip": enable_clip if not ocr_only else False,
             "enable_ocr": enable_ocr if not ocr_only else False,
             "enable_blip": enable_blip if not ocr_only else False,
@@ -132,9 +134,12 @@ def format_summary_text(
     enable_ocr = parameters.get('enable_ocr', True)
     enable_blip = parameters.get('enable_blip', False)
     blip_scope = parameters.get('blip_scope')
+    line_thickness = parameters.get('line_thickness')
     
     lines.append(f"- CLIP classification: {'✅ Enabled' if enable_clip else '❌ Disabled'}")
     lines.append(f"- OCR text extraction: {'✅ Enabled' if enable_ocr or ocr_only else '❌ Disabled'}")
+    if line_thickness is not None:
+        lines.append(f"- Box line thickness: {line_thickness}")
     
     blip_text = f"- BLIP description: {'✅ Enabled' if enable_blip else '❌ Disabled'}"
     if enable_blip and blip_scope:
@@ -159,7 +164,8 @@ def build_ocr_only_response(
     image_width: int,
     image_height: int,
     annotated_image: Optional[np.ndarray] = None,
-    confidence_threshold: float = 0.35
+    confidence_threshold: float = 0.35,
+    line_thickness: int = 2
 ) -> Dict:
     """
     Build response specifically for OCR-only mode
@@ -181,6 +187,7 @@ def build_ocr_only_response(
         "image_size": {"width": image_width, "height": image_height},
         "parameters": {
             "confidence_threshold": confidence_threshold,
+            "line_thickness": line_thickness,
             "enable_clip": False,
             "enable_ocr": False,  # Not using standard OCR flow
             "enable_blip": False,

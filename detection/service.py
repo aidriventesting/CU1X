@@ -48,6 +48,8 @@ import easyocr
 from transformers import BlipProcessor, BlipForConditionalGeneration, CLIPProcessor, CLIPModel
 
 from detection.image_utils import load_image
+from detection.image_preprocessing import preprocess_screenshot, PRESETS
+from detection.rfdetr_preprocessing import preprocess_for_rfdetr, RFDETR_PRESETS
 
 
 class DetectionService:
@@ -103,14 +105,25 @@ class DetectionService:
         """Load RF-DETR model (single-class UI element detector)"""
         if self.model is None:
             print("Loading RF-DETR model...")
-            self.model = RFDETRMedium(pretrain_weights=self.model_path, resolution=1600)
+            kwargs = {"pretrain_weights": self.model_path}
+            custom_resolution = os.getenv("RFDETR_RESOLUTION")
+            if custom_resolution:
+                try:
+                    kwargs["resolution"] = int(custom_resolution)
+                    print(f"Using custom RF-DETR resolution: {kwargs['resolution']}")
+                except ValueError:
+                    print(f"Warning: invalid RFDETR_RESOLUTION '{custom_resolution}'. Falling back to model default.")
+            else:
+                kwargs["resolution"] = 1600  # Default tuned for CU-1 deployment
+
+            self.model = RFDETRMedium(**kwargs)
             print("RF-DETR model loaded successfully!")
     
     def _load_ocr(self):
         """Load EasyOCR reader for text extraction"""
         if self.enable_ocr and self.ocr_reader is None:
             print("Loading OCR reader...")
-            self.ocr_reader = easyocr.Reader(['en'], gpu=torch.cuda.is_available())
+            self.ocr_reader = easyocr.Reader(['en', 'fr'], gpu=torch.cuda.is_available())
             print("OCR reader loaded successfully!")
     
     def _load_blip(self):
@@ -260,13 +273,17 @@ class DetectionService:
         use_clip: bool = True,
         use_blip: bool = False,
         merge_global_ocr: bool = True,
-        blip_scope: str = "icons"
+        blip_scope: str = "icons",
+        preprocess: bool = False,
+        preprocess_preset: str = "standard",
+        preprocess_mode: str = "rfdetr"
     ) -> Dict:
         """
         Run a single-pass analysis: detection, optional CLIP classification, OCR, optional BLIP,
         and optional global OCR merge into nearest detection.
         
         PIPELINE:
+        0. Optional preprocessing (normalize colors, contrast, denoise)
         1. RF-DETR detects UI elements (single class - just bounding boxes)
         2. CLIP classifies each detection into 6 types (if use_clip=True)
         3. OCR extracts text from each detection (if extract_text=True)
@@ -281,14 +298,57 @@ class DetectionService:
             use_blip: Whether to generate BLIP descriptions
             merge_global_ocr: Whether to run global OCR and merge results
             blip_scope: "icons" (only image/button) or "all" (all elements)
+            preprocess: Enable image preprocessing (recommended for cross-device consistency)
+            preprocess_mode: Preprocessing mode - 'rfdetr' (optimized for RF-DETR) or 'generic' (for CLIP/OCR)
+            preprocess_preset: Preprocessing preset - depends on mode:
+                               - rfdetr mode: 'gentle', 'standard', 'aggressive_denoise', 'color_only'
+                               - generic mode: 'standard', 'aggressive', 'minimal', 'ocr_optimized'
 
         Returns:
             Dict with keys:
                 - detections: List of {box, confidence, class_id, class_name, text, description}
                 - image_size: {width, height}
+                - preprocessed: Whether preprocessing was applied
         """
         # Load image
         img_array = load_image(image)
+        
+        # Optional preprocessing for cross-device consistency
+        preprocessed = False
+        preprocessing_info = {}
+        if preprocess:
+            try:
+                if preprocess_mode == "rfdetr":
+                    # RF-DETR optimized preprocessing (preserves ImageNet normalization)
+                    img_array = preprocess_for_rfdetr(img_array, preset=preprocess_preset)
+                    preprocessed = True
+                    preprocessing_info = {
+                        "mode": "rfdetr",
+                        "preset": preprocess_preset,
+                        "description": "RF-DETR optimized (preserves ImageNet normalization)"
+                    }
+                elif preprocess_mode == "generic":
+                    # Generic preprocessing (for CLIP/OCR optimization)
+                    img_array = preprocess_screenshot(img_array, preset=preprocess_preset)
+                    preprocessed = True
+                    preprocessing_info = {
+                        "mode": "generic",
+                        "preset": preprocess_preset,
+                        "description": "Generic preprocessing (CLIP/OCR optimized)"
+                    }
+                else:
+                    print(f"Warning: Unknown preprocess_mode '{preprocess_mode}'. Using 'rfdetr'.")
+                    img_array = preprocess_for_rfdetr(img_array, preset="standard")
+                    preprocessed = True
+                    preprocessing_info = {
+                        "mode": "rfdetr",
+                        "preset": "standard",
+                        "description": "RF-DETR optimized (fallback)"
+                    }
+            except Exception as e:
+                print(f"Warning: Preprocessing failed: {e}. Continuing with original image.")
+                preprocessed = False
+                preprocessing_info = {"error": str(e)}
         height, width = img_array.shape[:2]
 
         # RF-DETR Detection: Detects generic UI elements (SINGLE CLASS ONLY)
@@ -413,7 +473,9 @@ class DetectionService:
 
         return {
             "detections": detections,
-            "image_size": {"width": int(width), "height": int(height)}
+            "image_size": {"width": int(width), "height": int(height)},
+            "preprocessed": preprocessed,
+            "preprocessing_info": preprocessing_info if preprocessed else None
         }
     
     

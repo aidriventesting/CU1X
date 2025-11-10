@@ -29,6 +29,9 @@ def detect_with_service(
     enable_blip: bool,
     ocr_only: bool,
     blip_scope_choice: str,
+    preprocess: bool = False,
+    preprocess_mode_choice: str = "RF-DETR Optimized (Recommended)",
+    preprocess_preset: str = "standard"
 ) -> Tuple[Optional[Image.Image], str, Optional[dict]]:
     """
     Detect UI elements using detection service directly (no API)
@@ -44,6 +47,9 @@ def detect_with_service(
 
         # Map BLIP scope choice to internal value
         scope_value = "all" if (blip_scope_choice or "").lower().startswith("all") else "icons"
+        
+        # Map preprocessing mode choice to internal value
+        preprocess_mode = "rfdetr" if "RF-DETR" in preprocess_mode_choice else "generic"
 
         # OCR-only path
         if ocr_only:
@@ -60,7 +66,8 @@ def detect_with_service(
                 image_width=image.width,
                 image_height=image.height,
                 annotated_image=None,
-                confidence_threshold=confidence_threshold
+                confidence_threshold=confidence_threshold,
+                line_thickness=line_thickness
             )
             
             summary_text = response_builder.format_summary_text(
@@ -82,7 +89,10 @@ def detect_with_service(
             use_clip=enable_clip,
             use_blip=enable_blip,
             merge_global_ocr=True,
-            blip_scope=scope_value
+            blip_scope=scope_value,
+            preprocess=preprocess,
+            preprocess_mode=preprocess_mode,
+            preprocess_preset=preprocess_preset
         )
 
         # Generate annotated image
@@ -107,7 +117,8 @@ def detect_with_service(
                 "enable_ocr": enable_ocr,
                 "enable_blip": enable_blip,
                 "blip_scope": scope_value if enable_blip else None,
-                "ocr_only": False
+                "ocr_only": False,
+                "line_thickness": line_thickness
             },
             "type_distribution": response_builder.build_type_distribution(analysis["detections"]) if enable_clip else None
         }
@@ -143,6 +154,9 @@ def detect_with_api(
     enable_blip: bool,
     ocr_only: bool,
     blip_scope_choice: str,
+    preprocess: bool = False,
+    preprocess_mode_choice: str = "RF-DETR Optimized (Recommended)",
+    preprocess_preset: str = "standard",
     api_url: str = "http://localhost:8000"
 ) -> Tuple[Optional[Image.Image], str, Optional[dict]]:
     """
@@ -159,6 +173,9 @@ def detect_with_api(
 
         # Map BLIP scope choice to internal value
         scope_value = "all" if (blip_scope_choice or "").lower().startswith("all") else "icons"
+        
+        # Map preprocessing mode choice to internal value
+        preprocess_mode = "rfdetr" if "RF-DETR" in preprocess_mode_choice else "generic"
 
         # Prepare image for upload
         img_byte_arr = io.BytesIO()
@@ -171,11 +188,15 @@ def detect_with_api(
         }
         data = {
             'confidence_threshold': confidence_threshold,
+            'line_thickness': line_thickness,
             'enable_clip': str(enable_clip).lower(),
             'enable_ocr': str(enable_ocr).lower(),
             'enable_blip': str(enable_blip).lower(),
             'blip_scope': scope_value,
-            'ocr_only': str(ocr_only).lower()
+            'ocr_only': str(ocr_only).lower(),
+            'preprocess': str(preprocess).lower(),
+            'preprocess_mode': preprocess_mode,
+            'preprocess_preset': preprocess_preset
         }
 
         # Call API

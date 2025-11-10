@@ -77,11 +77,15 @@ async def health_check():
 async def detect_ui_elements(
     image: UploadFile = File(..., description="Image file to process"),
     confidence_threshold: float = Form(0.35, description="Detection confidence threshold (0.1-0.9)"),
+    line_thickness: int = Form(2, description="Bounding box thickness for annotated image (1-6)"),
     enable_clip: bool = Form(False, description="Enable CLIP classification"),
     enable_ocr: bool = Form(True, description="Enable OCR text extraction"),
     enable_blip: bool = Form(False, description="Enable BLIP visual description for icons"),
     blip_scope: str = Form("icons", description="BLIP scope: icons | all"),
-    ocr_only: bool = Form(False, description="Run OCR across the full image and return OCR results only")
+    ocr_only: bool = Form(False, description="Run OCR across the full image and return OCR results only"),
+    preprocess: bool = Form(False, description="Enable image preprocessing for cross-device consistency (Samsung, Pixel, Oppo, etc.)"),
+    preprocess_mode: str = Form("rfdetr", description="Preprocessing mode: rfdetr (optimized for RF-DETR) | generic (for CLIP/OCR)"),
+    preprocess_preset: str = Form("standard", description="Preprocessing preset (depends on mode)")
 ):
     """
     Detect UI elements in an uploaded image
@@ -89,11 +93,15 @@ async def detect_ui_elements(
     **Parameters:**
     - `image`: Image file (PNG, JPG, JPEG, WebP)
     - `confidence_threshold`: Detection sensitivity (0.1-0.9, default: 0.35)
+    - `line_thickness`: Bounding box line thickness (1-6, default: 2)
     - `enable_clip`: Classify element types using CLIP (default: false)
     - `enable_ocr`: Extract text content using OCR (default: true)
     - `enable_blip`: Generate visual descriptions using BLIP (default: false)
     - `blip_scope`: BLIP scope - "icons" (image/button only) or "all" (default: icons)
     - `ocr_only`: Skip detection/classification, run OCR only (default: false)
+    - `preprocess`: Enable image preprocessing for cross-device consistency (default: false)
+    - `preprocess_mode`: Preprocessing mode - "rfdetr" (optimized for RF-DETR, preserves ImageNet norm) | "generic" (for CLIP/OCR) (default: rfdetr)
+    - `preprocess_preset`: Preprocessing preset (depends on mode, default: standard)
     
     **Returns:**
     ```json
@@ -121,6 +129,12 @@ async def detect_ui_elements(
                 status_code=400,
                 detail="confidence_threshold must be between 0.1 and 0.9"
             )
+
+        if not 1 <= line_thickness <= 6:
+            raise HTTPException(
+                status_code=400,
+                detail="line_thickness must be between 1 and 6"
+            )
         
         # Read and validate image
         try:
@@ -145,7 +159,7 @@ async def detect_ui_elements(
             annotated = ocr_handler.annotate_ocr_detections(
                 pil_image,
                 detections,
-                thickness=2,
+                thickness=line_thickness,
                 return_format="numpy"
             )
             return response_builder.build_ocr_only_response(
@@ -153,7 +167,8 @@ async def detect_ui_elements(
                 image_width=pil_image.width,
                 image_height=pil_image.height,
                 annotated_image=annotated,
-                confidence_threshold=confidence_threshold
+                confidence_threshold=confidence_threshold,
+                line_thickness=line_thickness
             )
 
         # Standard detection path: Use detection service
@@ -167,7 +182,10 @@ async def detect_ui_elements(
             use_clip=enable_clip,
             use_blip=enable_blip,
             merge_global_ocr=True,
-            blip_scope=(blip_scope if blip_scope in {"icons", "all"} else "icons")
+            blip_scope=(blip_scope if blip_scope in {"icons", "all"} else "icons"),
+            preprocess=preprocess,
+            preprocess_mode=preprocess_mode,
+            preprocess_preset=preprocess_preset
         )
 
         # Generate annotated image
@@ -175,7 +193,7 @@ async def detect_ui_elements(
             pil_image,
             confidence_threshold=confidence_threshold,
             extract_content=True,
-            thickness=3,
+            thickness=line_thickness,
             return_format="numpy",
             analysis=analysis
         )
@@ -186,6 +204,7 @@ async def detect_ui_elements(
             image=pil_image,
             annotated_image=annotated,
             confidence_threshold=confidence_threshold,
+            line_thickness=line_thickness,
             enable_clip=enable_clip,
             enable_ocr=enable_ocr,
             enable_blip=enable_blip,
